@@ -1,0 +1,4 @@
+interface:
+  display_name: "Travel Roadbook · AMap"
+  short_description: "将成熟旅行计划制作成带真实高德路线的响应式 Roadbook"
+  default_prompt: "Use $travel-roadbook-amap to turn my finished travel-plan Markdown into a responsive AMap Roadbook and private single-file HTML."

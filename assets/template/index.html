@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#f5f1e8" />
+    <meta
+      name="description"
+      content="响应式旅行 Roadbook：每日行程、真实高德 POI 与驾车道路。"
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:title" content="旅行 Roadbook" />
+    <meta
+      property="og:description"
+      content="响应式旅行 Roadbook：每日行程、真实高德 POI 与驾车道路。"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="旅行 Roadbook" />
+    <meta
+      name="twitter:description"
+      content="响应式旅行 Roadbook：每日行程、真实高德 POI 与驾车道路。"
+    />
+    <title>旅行 Roadbook</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#roadbook-content">跳到行程内容</a>
+
+    <div class="app-toolbar" aria-label="阅读与布局设置" data-mobile-view="split" data-mobile-layout="false">
+      <div class="view-segment desktop-view-segment" role="group" aria-label="桌面布局">
+        <button type="button" data-desktop-view="roadbook" aria-label="行程全屏" aria-pressed="false" title="行程全屏">行程</button>
+        <button type="button" data-desktop-view="split" aria-label="恢复分屏" aria-pressed="true" title="恢复分屏">分屏</button>
+        <button type="button" data-desktop-view="map" aria-label="地图全屏" aria-pressed="false" title="地图全屏">地图</button>
+      </div>
+
+      <div class="font-size-control">
+        <button
+          class="font-size-trigger"
+          id="font-size-button"
+          type="button"
+          aria-label="文字大小，当前标准"
+          aria-haspopup="dialog"
+          aria-expanded="false"
+          aria-controls="font-size-menu"
+          title="调整 Roadbook 文字大小"
+        >
+          <span class="font-size-mark" aria-hidden="true">Aa</span>
+          <span class="font-size-current" id="font-size-current">标准</span>
+        </button>
+        <div class="font-size-menu" id="font-size-menu" role="dialog" aria-label="文字大小" hidden>
+          <strong>文字大小</strong>
+          <div class="font-size-options" role="group" aria-label="选择 Roadbook 文字大小">
+            <button type="button" data-text-size="small" aria-pressed="false">小</button>
+            <button type="button" data-text-size="normal" aria-pressed="true">标准</button>
+            <button type="button" data-text-size="large" aria-pressed="false">大</button>
+            <button type="button" data-text-size="xlarge" aria-pressed="false">特大</button>
+          </div>
+          <button class="font-size-reset" id="font-size-reset" type="button" aria-label="恢复默认文字大小">恢复默认</button>
+        </div>
+      </div>
+
+      <div class="mobile-controls">
+        <button
+          class="mobile-controls-trigger"
+          id="mobile-controls-button"
+          type="button"
+          aria-label="显示与阅读设置"
+          aria-haspopup="dialog"
+          aria-expanded="false"
+          aria-controls="mobile-controls-menu"
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <rect x="2.75" y="3" width="14.5" height="14" rx="2.25"></rect>
+            <path d="M8 3v14M11.5 7h3M11.5 10h3M11.5 13h3"></path>
+          </svg>
+        </button>
+
+        <div
+          class="mobile-controls-menu"
+          id="mobile-controls-menu"
+          role="dialog"
+          aria-label="显示与阅读设置"
+          hidden
+        >
+          <section class="mobile-controls-section">
+            <strong>显示方式</strong>
+            <div class="view-segment mobile-view-segment" role="group" aria-label="手机布局">
+              <button type="button" data-mobile-view="roadbook" aria-label="只看行程" aria-pressed="false">行程</button>
+              <button type="button" data-mobile-view="split" aria-label="行程与地图分屏" aria-pressed="true">分屏</button>
+              <button type="button" data-mobile-view="map" aria-label="只看地图" aria-pressed="false">地图</button>
+            </div>
+          </section>
+
+          <section class="mobile-controls-section">
+            <strong>文字大小</strong>
+            <div class="mobile-text-size-options" role="group" aria-label="选择 Roadbook 文字大小">
+              <button type="button" data-text-size="small" aria-pressed="false">小</button>
+              <button type="button" data-text-size="normal" aria-pressed="true">标准</button>
+              <button type="button" data-text-size="large" aria-pressed="false">大</button>
+              <button type="button" data-text-size="xlarge" aria-pressed="false">特大</button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <main class="app-shell" id="app-shell" aria-busy="true" data-desktop-view="split" data-mobile-view="split" data-text-size="normal">
+      <aside class="roadbook-panel" id="roadbook-panel" aria-label="旅行 Roadbook">
+        <header class="trip-header">
+          <div class="trip-kicker" id="trip-kicker">TRAVEL · ROADBOOK</div>
+          <h1 id="trip-title">旅行 Roadbook</h1>
+          <p class="trip-dates" id="trip-dates">正在读取行程…</p>
+
+          <div class="trip-stats" id="trip-stats" aria-label="全程计划统计"></div>
+
+          <nav class="day-nav" aria-label="按日期查看行程">
+            <div class="day-nav-scroll" id="day-nav"></div>
+          </nav>
+        </header>
+
+        <div class="roadbook-content" id="roadbook-content" tabindex="-1">
+          <div class="loading-card" id="data-loading" role="status">
+            <span class="loading-mark" aria-hidden="true"></span>
+            <div>
+              <strong>正在整理旅行手册</strong>
+              <span>读取已确认的行程、地点与路线缓存</span>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <div
+        class="panel-resizer"
+        id="panel-resizer"
+        role="separator"
+        aria-label="调整 Roadbook 与地图宽度"
+        aria-orientation="vertical"
+        aria-controls="roadbook-panel map-panel"
+        aria-valuemin="340"
+        aria-valuemax="720"
+        aria-valuenow="440"
+        tabindex="0"
+        title="拖动调整宽度；双击恢复默认"
+      >
+        <span aria-hidden="true"></span>
+      </div>
+
+      <section class="map-panel" id="map-panel" aria-label="旅行地图">
+        <div id="map" class="map-canvas" aria-label="高德交互地图"></div>
+
+        <div class="map-topbar">
+          <div class="map-context" id="map-context">
+            <span class="map-context-kicker">全程地图</span>
+            <strong>完整旅程</strong>
+          </div>
+          <div class="map-actions">
+            <div class="map-style-control">
+              <button
+                class="map-action map-style-trigger"
+                id="map-style-button"
+                type="button"
+                aria-label="地图样式，当前马卡龙"
+                aria-haspopup="dialog"
+                aria-expanded="false"
+                aria-controls="map-style-menu"
+              >
+                <svg class="map-style-icon" viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="m10 3 6.5 3.4L10 9.8 3.5 6.4 10 3Z"></path>
+                  <path d="m4 10 6 3.1 6-3.1M4 13.5l6 3.1 6-3.1"></path>
+                </svg>
+                <span class="map-action-label">样式<span class="map-style-current-wrap"> · <span id="map-style-current">马卡龙</span></span></span>
+              </button>
+              <div class="map-style-menu" id="map-style-menu" role="dialog" aria-label="地图样式" hidden>
+                <strong>地图样式</strong>
+                <div class="map-style-options" role="group" aria-label="选择地图样式">
+                  <button type="button" data-map-style="normal" aria-pressed="false">标准</button>
+                  <button type="button" data-map-style="fresh" aria-pressed="false">草色青</button>
+                  <button type="button" data-map-style="macaron" aria-pressed="true">马卡龙</button>
+                </div>
+              </div>
+            </div>
+
+            <button class="map-action" id="fit-view-button" type="button" aria-label="让当前行程适合地图视野" disabled>
+              <span aria-hidden="true">⌖</span>
+              <span class="map-action-label">适合视野</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="map-legend" aria-label="地图图例">
+          <span>
+            <svg class="legend-route driving" viewBox="0 0 24 12" aria-hidden="true">
+              <path class="legend-route-outline" d="M1 6h22"></path>
+              <path class="legend-route-main" d="M1 6h22"></path>
+              <path class="legend-route-arrow" d="m14.5 3.2 3.5 2.8-3.5 2.8"></path>
+            </svg>
+            自驾道路
+          </span>
+          <span><i class="legend-line flight"></i>航班示意</span>
+          <span><i class="legend-line rail"></i>轨道交通示意</span>
+        </div>
+
+        <div class="route-status-card" id="route-status-card" aria-live="polite">
+          <span class="route-status-icon" id="route-status-icon" aria-hidden="true"></span>
+          <div>
+            <strong id="route-status-title">准备地图</strong>
+            <span id="route-status-detail">等待高德 JS API</span>
+          </div>
+          <button class="status-retry" id="retry-routes-button" type="button" hidden>重试</button>
+        </div>
+
+        <div class="map-message" id="map-message" role="alert" hidden>
+          <div class="map-message-card">
+            <span class="map-message-icon" aria-hidden="true">!</span>
+            <strong id="map-message-title">地图暂不可用</strong>
+            <p id="map-message-detail"></p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <noscript>
+      <div class="noscript-message">此 Roadbook 需要启用 JavaScript 才能读取行程并显示地图。</div>
+    </noscript>
+
+    <script src="config.js"></script>
+    <script src="app.js" defer></script>
+  </body>
+</html>

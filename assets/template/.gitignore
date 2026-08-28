@@ -1,0 +1,19 @@
+# Local API configuration
+config.js
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+
+# Local logs and temporary files
+*.log
+*.tmp
+*.bak
+
+# Local build and deployment artifacts
+dist/
+.codex-deploy/
+.roadbook-backup/

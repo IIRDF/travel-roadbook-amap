@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Roadbook Geometry Capture</title>
+    <style>
+      body { margin: 0; padding: 28px; color: #24312d; background: #f5f1e8; font: 14px/1.6 system-ui, sans-serif; }
+      main { max-width: 720px; margin: 0 auto; padding: 22px; background: #fffdf8; border-radius: 18px; }
+      h1 { margin: 0 0 8px; font-size: 21px; }
+      pre { overflow-wrap: anywhere; white-space: pre-wrap; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>正在采集真实高德 Driving geometry</h1>
+      <pre id="status" role="status">准备中…</pre>
+    </main>
+    <script>
+      (() => {
+        "use strict";
+
+        const statusElement = document.getElementById("status");
+        const source = Object.freeze({
+          provider: "AMap",
+          api: "JS API 2.0",
+          service: "AMap.Driving",
+          extractedFrom: "routes[0].steps[].path",
+        });
+
+        function setStatus(message) {
+          statusElement.textContent = message;
+        }
+
+        function sleep(milliseconds) {
+          return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+        }
+
+        function loadAmap(config) {
+          window._AMapSecurityConfig = { securityJsCode: config.securityJsCode };
+          return new Promise((resolve, reject) => {
+            const callbackName = `__roadbookGeometryReady_${Date.now()}`;
+            const script = document.createElement("script");
+            const timeout = window.setTimeout(() => reject(new Error("高德 JS API 加载超时")), 25000);
+            window[callbackName] = () => {
+              window.clearTimeout(timeout);
+              try { delete window[callbackName]; } catch { window[callbackName] = undefined; }
+              if (window.AMap?.Driving) resolve(window.AMap);
+              else if (window.AMap?.plugin) {
+                window.AMap.plugin(["AMap.Driving"], () => {
+                  if (window.AMap?.Driving) resolve(window.AMap);
+                  else reject(new Error("AMap.Driving 不可用"));
+                });
+              } else reject(new Error("AMap 对象不可用"));
+            };
+            script.async = true;
+            script.src = `https://webapi.amap.com/maps?v=${encodeURIComponent(config.version || "2.0")}&key=${encodeURIComponent(config.jsApiKey)}&plugin=AMap.Driving&callback=${callbackName}`;
+            script.onerror = () => reject(new Error("高德 JS API 网络加载失败"));
+            document.head.appendChild(script);
+          });
+        }
+
+        function parseLocation(value) {
+          if (Array.isArray(value) && value.length >= 2) return [Number(value[0]), Number(value[1])];
+          if (typeof value !== "string") return null;
+          const parts = value.split(",").map(Number);
+          return parts.length === 2 && parts.every(Number.isFinite) ? parts : null;
+        }
+
+        function normalizePoint(point) {
+          let longitude;
+          let latitude;
+          if (Array.isArray(point)) [longitude, latitude] = point;
+          else if (point && typeof point.getLng === "function") {
+            longitude = point.getLng();
+            latitude = point.getLat();
+          } else if (point) {
+            longitude = point.lng;
+            latitude = point.lat;
+          }
+          longitude = Number(longitude);
+          latitude = Number(latitude);
+          if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) return null;
+          return [Number(longitude.toFixed(6)), Number(latitude.toFixed(6))];
+        }
+
+        function extractPath(result) {
+          const routes = Array.isArray(result?.routes)
+            ? result.routes
+            : Array.isArray(result?.route?.paths) ? result.route.paths : [];
+          const steps = Array.isArray(routes[0]?.steps) ? routes[0].steps : [];
+          const path = [];
+          for (const step of steps) {
+            for (const rawPoint of Array.isArray(step?.path) ? step.path : []) {
+              const point = normalizePoint(rawPoint);
+              if (!point) continue;
+              const previous = path[path.length - 1];
+              if (!previous || previous[0] !== point[0] || previous[1] !== point[1]) path.push(point);
+            }
+          }
+          return path;
+        }
+
+        function canonicalLocation(value) {
+          const point = parseLocation(value);
+          return point ? `${Number(point[0].toFixed(6))},${Number(point[1].toFixed(6))}` : "missing";
+        }
+
+        function geometryIdentity(route, version, policy) {
+          const waypoints = (route.waypoints || []).map((waypoint) => canonicalLocation(waypoint.location));
+          return [
+            `v${version}`,
+            policy,
+            canonicalLocation(route.origin?.location),
+            canonicalLocation(route.destination?.location),
+            waypoints.length ? waypoints.join(";") : "none",
+          ].join("|");
+        }
+
+        function requestRoute(AMap, route) {
+          return new Promise((resolve, reject) => {
+            const origin = parseLocation(route.origin?.location);
+            const destination = parseLocation(route.destination?.location);
+            const waypoints = (route.waypoints || []).map((waypoint) => parseLocation(waypoint.location)).filter(Boolean);
+            if (!origin || !destination) {
+              reject(new Error("路线端点坐标无效"));
+              return;
+            }
+            const driving = new AMap.Driving({
+              policy: AMap.DrivingPolicy?.LEAST_TIME ?? 0,
+              ferry: 1,
+              hideMarkers: true,
+              autoFitView: false,
+            });
+            const options = waypoints.length
+              ? { waypoints: waypoints.map((point) => new AMap.LngLat(point[0], point[1])) }
+              : {};
+            driving.search(
+              new AMap.LngLat(origin[0], origin[1]),
+              new AMap.LngLat(destination[0], destination[1]),
+              options,
+              (status, result) => {
+                if (status !== "complete") {
+                  reject(new Error(result?.info || result?.message || `Driving 返回 ${status}`));
+                  return;
+                }
+                const path = extractPath(result);
+                if (path.length < 2) reject(new Error("响应中没有 routes[0].steps[].path"));
+                else resolve(path);
+              },
+            );
+          });
+        }
+
+        async function captureWithRetries(AMap, route, retryCount) {
+          let lastError;
+          for (let attempt = 0; attempt <= retryCount; attempt += 1) {
+            try {
+              return await requestRoute(AMap, route);
+            } catch (error) {
+              lastError = error;
+              if (attempt < retryCount) await sleep(1100 * (attempt + 1));
+            }
+          }
+          throw lastError;
+        }
+
+        async function run() {
+          const bootstrap = await fetch("/bootstrap.json", { cache: "no-store" }).then((response) => {
+            if (!response.ok) throw new Error(`bootstrap HTTP ${response.status}`);
+            return response.json();
+          });
+          const AMap = await loadAmap(bootstrap.config);
+          const routes = bootstrap.routes || [];
+          const items = {};
+          const failures = [];
+          let cursor = 0;
+          let completed = 0;
+          let nextStartAt = 0;
+
+          async function worker() {
+            while (true) {
+              const index = cursor;
+              cursor += 1;
+              if (index >= routes.length) return;
+              const route = routes[index];
+              const wait = Math.max(0, nextStartAt - Date.now());
+              if (wait) await sleep(wait);
+              nextStartAt = Date.now() + bootstrap.minRouteStartIntervalMs;
+              try {
+                const path = await captureWithRetries(AMap, route, bootstrap.retryCount);
+                const capturedAt = new Date().toISOString();
+                items[route.routeKey] = {
+                  routeKey: route.routeKey,
+                  segmentId: route.segmentId,
+                  geometryIdentity: geometryIdentity(route, bootstrap.geometryCacheVersion, bootstrap.drivingPolicy),
+                  geometryCacheVersion: bootstrap.geometryCacheVersion,
+                  drivingPolicy: bootstrap.drivingPolicy,
+                  origin: { poiId: route.origin.poiId || null, location: canonicalLocation(route.origin.location) },
+                  destination: { poiId: route.destination.poiId || null, location: canonicalLocation(route.destination.location) },
+                  waypoints: (route.waypoints || []).map((waypoint) => ({ poiId: waypoint.poiId || null, location: canonicalLocation(waypoint.location) })),
+                  capturedAt,
+                  source: { ...source },
+                  pointCount: path.length,
+                  path,
+                };
+              } catch (error) {
+                failures.push({ routeKey: route.routeKey, segmentId: route.segmentId, message: String(error?.message || error) });
+              }
+              completed += 1;
+              setStatus(`${completed}/${routes.length} 条路线已处理；成功 ${Object.keys(items).length} 条`);
+            }
+          }
+
+          await Promise.all(
+            Array.from({ length: Math.max(1, bootstrap.maxConcurrentRoutes) }, () => worker()),
+          );
+          const missingRouteKeys = routes.map((route) => route.routeKey).filter((key) => !items[key]);
+          const totalPoints = Object.values(items).reduce((total, item) => total + item.pointCount, 0);
+          const result = {
+            schemaVersion: bootstrap.schemaVersion,
+            geometryCacheVersion: bootstrap.geometryCacheVersion,
+            routeCachePath: "data/route-cache.json",
+            drivingPolicy: bootstrap.drivingPolicy,
+            coordinateOrder: "longitude,latitude",
+            source: { ...source, noFallbackGeometry: true },
+            generatedAt: new Date().toISOString(),
+            statistics: {
+              expectedDrivingRoutes: routes.length,
+              routesWithGeometry: Object.keys(items).length,
+              missingRoutes: missingRouteKeys.length,
+              totalPoints,
+              complete: missingRouteKeys.length === 0,
+            },
+            missingRouteKeys,
+            failures,
+            items,
+          };
+          await fetch("/result", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(result),
+          }).then((response) => {
+            if (!response.ok) throw new Error(`result HTTP ${response.status}`);
+          });
+          setStatus(result.statistics.complete
+            ? `完成：${result.statistics.routesWithGeometry}/${result.statistics.expectedDrivingRoutes} 条真实 geometry`
+            : `未完成：缺少 ${result.statistics.missingRoutes} 条路线`);
+        }
+
+        run().catch(async (error) => {
+          setStatus(`采集失败：${String(error?.message || error)}`);
+          try {
+            await fetch("/result", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ fatalError: String(error?.message || error) }),
+            });
+          } catch {}
+        });
+      })();
+    </script>
+  </body>
+</html>
