@@ -18,9 +18,15 @@ It verifies:
 - parsed Days and sourceRefs;
 - every driving usage has explicit `executionConditional`;
 - branch defaults are resolved and valid;
+- ordinary Days do not contain mutually exclusive fallback/alternative Driving or `selfDriveAlternatives` without Branches;
+- Branch `activationConditional` is separate from segment execution semantics (legacy Branch fields remain readable);
 - all referenced POIs exist and displayed POIs are confirmed AMap results;
+- Flight/Rail schematic endpoints have confirmed AMap coordinates even when `markerDisplay` is false;
+- explicit `displayCategory` values are valid and are not replaced by routing-facility type;
 - non-driving segments have no Driving route key;
 - every Driving key has a successful `LEAST_TIME` cache entry and confirmed matching endpoints;
+- required named corridors have confirmed steps/waypoint/user evidence and any routing-anchor waypoints change the route key;
+- user-confirmed objects have no matching active approval/confirmation warnings;
 - route distance/duration are positive;
 - route-geometry key set, identities, policies, point counts, coordinates, sources, and completeness all match.
 
@@ -28,21 +34,27 @@ It verifies:
 
 ## Single-file build
 
-In the target project:
+In the target project, the default private-sharing build is:
 
 ```powershell
-.\build-single.ps1
+.\build-single.ps1 -Profile Share
 ```
 
-The builder validates JSON, inlines CSS/app/config/four data objects, escapes HTML raw-text terminators and U+2028/U+2029, writes UTF-8 no BOM, derives a safe filename from trip metadata, and uses an atomic replace with recoverable timestamped backup.
+For a full development/audit payload:
+
+```powershell
+.\build-single.ps1 -Profile Audit
+```
+
+The builder validates JSON, inlines CSS/app/config/four data objects, escapes HTML raw-text terminators and U+2028/U+2029, writes UTF-8 no BOM, derives a safe filename from trip metadata, and uses an atomic replace with recoverable timestamped backup. Share projects the exact runtime fields referenced by `app.js`, removes candidates, confirmations, sourceRefs, manual resolutions, Driving steps, resolved warnings, and other query/audit metadata, and compresses JSON without reducing geometry precision. Audit preserves the complete caches. Both Profiles use the same `app.js`.
 
 Then run:
 
 ```powershell
-& <skill>/scripts/validate-build.ps1 -ProjectRoot <roadbook-project>
+& <skill>/scripts/validate-build.ps1 -ProjectRoot <roadbook-project> -Profile Share
 ```
 
-It requires embedded itinerary, poiCache, routeCache, routeGeometry, application APIs, and no required local `styles.css`, `app.js`, or `config.js` references. A private single file intentionally embeds the JS API configuration; the validator never prints it.
+Run the equivalent command with `-Profile Audit` for the Audit output. Validation reads build metadata, requires embedded itinerary, poiCache, routeCache, complete routeGeometry, application APIs, and no required local `styles.css`, `app.js`, or `config.js` references. Share additionally fails with `SHARE_BUILD_PROJECTION_INVALID` when runtime data is missing or audit-only payload remains. A private single file intentionally embeds the JS API configuration; the validator never prints it.
 
 ## Browser QA widths
 
@@ -91,6 +103,8 @@ Selected Day:
 - native direction arrows;
 - route-status count matches visible current routes;
 - static geometry means no new Driving request.
+- Selected certainty uses segment `executionConditional`, not Branch activation condition.
+- Flight/Rail schematics belong only to the selected Branch; `markerDisplay: false` endpoints may still anchor them.
 
 ### Branch checklist
 

@@ -117,6 +117,8 @@ One real Driving route creates exactly one `AMap.Polyline`, using native outline
 
 Flight is a blue dashed geodesic schematic. Rail is a violet dotted/dashed schematic. Both must be described as schematic rather than real geometry.
 
+The coordinate registry includes confirmed POIs that may anchor a schematic without becoming a Marker. The Marker registry includes only `markerDisplay` POIs. Selected Branch schematic visibility comes from that Branch's Display Context; do not scan and show every Branch's Flight/Rail segments at once.
+
 ## Markers
 
 Categories:
@@ -126,6 +128,8 @@ hotel, airport, station, sight, service, parking, stop
 ```
 
 Use inline SVG, not emoji, icon fonts, CDN icons, or external images. Lucide-derived paths retain the ISC attribution comment.
+
+Marker category resolution is `displayCategory` → explicit itinerary usage → AMap type → conservative fallback. `routingFacilityCategory` never overrides `displayCategory`; one itinerary place still produces at most one Marker.
 
 Marker root remains 44×50; internal shell is 34×34; AMap anchor is `bottom-center`. Scale only the internal visual:
 
@@ -158,7 +162,7 @@ service 8, parking 8, stop 8
 
 Update on `zoomend`, not high-frequency `zoomchange`. A selected Day shows all of its displayed POIs regardless of overview zoom threshold.
 
-Marker click highlights, pans/zooms, and opens an InfoWindow with original display name, category, address, Day, and material warning. Approved routing proxies keep the original title; proxy notice is opt-in.
+Marker click highlights, pans/zooms, and opens an InfoWindow with original display name, category, address, Day, and the first active material warning. Missing warning status means active; `status: resolved` is filtered. Approved routing proxies keep the original title; proxy notice is opt-in. When routing facility and display semantics differ, the existing InfoWindow may add one short “车辆导航点” line without changing the title or adding an `≈` badge.
 
 ## Legend and status
 

@@ -36,6 +36,8 @@ Initialization and capture read real values without printing them. POI, route, i
 
 A file that works through `file://` cannot hide its browser credentials. The build embeds `jsApiKey` and `securityJsCode` alongside the app and data. This is appropriate for personal/local use and controlled private sharing/testing, subject to the Key's AMap restrictions.
 
+`-Profile Share` is the default and removes audit-only itinerary/POI/route metadata while retaining the same embedded browser configuration and exact route geometry. `-Profile Audit` retains complete caches for local development and review. Profile selection changes data minimization, not the credential model: both outputs are private artifacts and use the same runtime `app.js`.
+
 Do not commit, publish, upload, or broadly distribute this private artifact. The build validator states that credentials are embedded but does not reveal them.
 
 ## Public production deployment

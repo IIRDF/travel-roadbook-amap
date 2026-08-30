@@ -230,6 +230,7 @@
     selectedDay: null,
     selectedBranchByDay: new Map(),
     branchStorageAvailable: true,
+    coordinateRegistry: new Map(),
     poiRegistry: new Map(),
     routeRegistry: new Map(),
     routeUsageRegistry: new Map(),
@@ -430,18 +431,22 @@
 
   function buildRegistries() {
     for (const [key, poi] of Object.entries(state.poiCache.items)) {
-      if (!poi || poi.mapDisplay === false || !poi.selected?.location) continue;
+      if (!poi || !poi.selected?.location) continue;
       const location = parseLocation(poi.selected.location);
       if (!location) continue;
 
-      state.poiRegistry.set(key, {
+      const normalized = {
         key,
         ...poi,
         location,
         displayName: poi.originalName || poi.selected.name || key,
         category: inferPoiCategory(poi),
         isProxy: Boolean(poi.resolution?.method?.includes("proxy")),
-      });
+        markerDisplay: poi.markerDisplay ?? poi.mapDisplay ?? true,
+        schematicEndpoint: poi.schematicEndpoint === true,
+      };
+      state.coordinateRegistry.set(key, normalized);
+      if (normalized.markerDisplay) state.poiRegistry.set(key, normalized);
     }
 
     for (const [key, route] of Object.entries(state.routeCache.items)) {
@@ -478,19 +483,22 @@
 
   function registerRouteUsage(day, branch, segment) {
     if (segment?.mode !== "driving" || !segment.routeCacheKey) return;
-    const branchConditional = branch
-      ? Boolean(branch.executionConditional ?? branch.conditional ?? false)
+    const branchActivationConditional = branch
+      ? Boolean(branch.activationConditional ?? branch.executionConditional ?? false)
       : false;
     const usage = {
       routeKey: segment.routeCacheKey,
       dayNumber: day.dayNumber,
       branchId: branch?.id || null,
       segmentId: segment.id || null,
-      segmentConditional: Boolean(segment.executionConditional ?? segment.conditional),
-      branchConditional,
+      segmentExecutionConditional: Boolean(
+        segment.executionConditional ?? segment.conditional ?? false,
+      ),
+      branchActivationConditional,
       displayRole: segment.displayRole || "primary",
+      branchDisplayRole: branch?.displayRole || "primary",
+      isDefaultBranch: branch ? branch.id === day.defaultBranchId : true,
     };
-    usage.executionConditional = usage.segmentConditional || usage.branchConditional;
 
     if (!state.routeUsageRegistry.has(usage.routeKey)) {
       state.routeUsageRegistry.set(usage.routeKey, []);
@@ -570,7 +578,7 @@
 
   function renderOverview() {
     const trip = state.itinerary.trip;
-    const warnings = state.itinerary.warnings || [];
+    const warnings = activeWarnings(state.itinerary.warnings);
     const routeWarning = warnings.find((warning) => warning.displayInOverview === true)
       || warnings.find((warning) => warning.requiresUserConfirmation === true)
       || warnings.find((warning) => /RECHECK|OPERATION|WEATHER|CLOSURE/i.test(warning.code || ""));
@@ -645,7 +653,7 @@
         ${day.conditions?.length ? renderConditions(day.conditions) : ""}
         ${renderAccommodation(day.accommodation)}
         ${day.focus?.length ? renderFocus(day.focus) : ""}
-        ${day.warnings?.length ? renderWarnings(day.warnings) : ""}
+        ${activeWarnings(day.warnings).length ? renderWarnings(day.warnings) : ""}
       </article>
     `;
   }
@@ -848,11 +856,13 @@
   }
 
   function renderWarnings(warnings) {
+    const visibleWarnings = activeWarnings(warnings);
+    if (!visibleWarnings.length) return "";
     return `
       <section class="card-section">
         <div class="warning-box">
           <h3><span aria-hidden="true">!</span>行前留意</h3>
-          <ul class="warning-list">${warnings.map((warning) => `<li>${escapeHtml(warning.message || warning)}</li>`).join("")}</ul>
+          <ul class="warning-list">${visibleWarnings.map((warning) => `<li>${escapeHtml(warning.message || warning)}</li>`).join("")}</ul>
         </div>
       </section>
     `;
@@ -1609,33 +1619,46 @@
 
   function createTransportSchematics() {
     for (const day of state.itinerary.days) {
-      for (const segment of getAllDaySegments(day)) {
-        if (!segment?.id || !["flight", "rail"].includes(segment.mode)) continue;
-        if (state.schematicRegistry.has(segment.id)) continue;
-        const from = state.poiRegistry.get(segment.fromPoiKey);
-        const to = state.poiRegistry.get(segment.toPoiKey);
-        if (!from || !to) continue;
+      const contexts = [
+        { branchId: null, segments: day.transportSegments || [] },
+        ...(day.branches || []).map((branch) => ({
+          branchId: branch.id,
+          segments: branch.transportSegments || [],
+        })),
+      ];
+      for (const context of contexts) {
+        for (const segment of context.segments) {
+          if (!segment?.id || !["flight", "rail"].includes(segment.mode)) continue;
+          const schematicKey = schematicUsageKey(day.dayNumber, context.branchId, segment.id);
+          if (state.schematicRegistry.has(schematicKey)) continue;
+          const from = state.coordinateRegistry.get(segment.fromPoiKey);
+          const to = state.coordinateRegistry.get(segment.toPoiKey);
+          if (!from || !to) continue;
 
-        const flight = segment.mode === "flight";
-        const overlay = new state.AMap.Polyline({
-          path: [from.location, to.location],
-          strokeColor: flight ? "#4a7290" : "#766a98",
-          strokeWeight: flight ? 4 : 3,
-          strokeOpacity: 0.68,
-          strokeStyle: "dashed",
-          strokeDasharray: flight ? [14, 12] : [4, 8],
-          lineJoin: "round",
-          lineCap: "round",
-          geodesic: flight,
-          zIndex: flight ? 64 : 68,
-        });
-        overlay.setMap(state.map);
-        state.schematicRegistry.set(segment.id, {
-          overlay,
-          mode: segment.mode,
-          days: [day.dayNumber],
-          visualVisible: true,
-        });
+          const flight = segment.mode === "flight";
+          const overlay = new state.AMap.Polyline({
+            path: [from.location, to.location],
+            strokeColor: flight ? "#4a7290" : "#766a98",
+            strokeWeight: flight ? 4 : 3,
+            strokeOpacity: 0.68,
+            strokeStyle: "dashed",
+            strokeDasharray: flight ? [14, 12] : [4, 8],
+            lineJoin: "round",
+            lineCap: "round",
+            geodesic: flight,
+            zIndex: flight ? 64 : 68,
+          });
+          overlay.setMap(state.map);
+          state.schematicRegistry.set(schematicKey, {
+            key: schematicKey,
+            segmentId: segment.id,
+            dayNumber: day.dayNumber,
+            branchId: context.branchId,
+            overlay,
+            mode: segment.mode,
+            visualVisible: true,
+          });
+        }
       }
     }
   }
@@ -1665,9 +1688,17 @@
     const meta = markerMeta(poi.category);
     const days = (poi.days || []).map((day) => `D${day}`).join(" · ");
     const address = poi.displayAddress || poi.resolution?.displayAddress || poi.selected.address || poi.selected.city || "地址以高德 POI 为准";
+    const activeWarning = activeWarnings(poi.warnings)[0];
+    const facilityDiffers = Boolean(
+      poi.isProxy
+      && poi.routingFacilityCategory
+      && poi.routingFacilityCategory !== poi.category,
+    );
     const note = poi.isProxy && poi.resolution?.showProxyNotice === true
       ? poi.resolution?.proxyNotice || `路线定位使用已确认的邻近高德点“${poi.selected.name}”，页面保留原行程名称。`
-      : poi.warnings?.[0]?.message || "";
+      : facilityDiffers
+        ? `车辆导航点：${poi.selected.name}`
+        : activeWarning?.message || "";
     return `
       <div class="poi-info-window">
         <span class="info-type">${meta.label}${days ? ` · ${escapeHtml(days)}` : ""}</span>
@@ -1741,7 +1772,8 @@
     }
 
     for (const schematic of state.schematicRegistry.values()) {
-      const visible = !selected || schematic.days.includes(selected);
+      const visible = selected === null
+        || getDisplayedSchematicKeysForDay(findDay(selected)).includes(schematic.key);
       if (visible) schematic.overlay.show();
       else schematic.overlay.hide();
       schematic.visualVisible = visible;
@@ -1811,7 +1843,12 @@
       if (route.overlay && (selected === null || displayedRouteKeys.has(route.key))) overlays.push(route.overlay);
     }
     for (const schematic of state.schematicRegistry.values()) {
-      if (!selected || schematic.days.includes(selected)) overlays.push(schematic.overlay);
+      if (
+        selected === null
+        || getDisplayedSchematicKeysForDay(findDay(selected)).includes(schematic.key)
+      ) {
+        overlays.push(schematic.overlay);
+      }
     }
 
     if (!overlays.length) return;
@@ -2416,7 +2453,9 @@
         schedule: [],
         transportSegments: [],
         poiKeys: [],
+        markerPoiKeys: [],
         routeKeys: [],
+        schematicKeys: [],
       };
     }
 
@@ -2453,22 +2492,36 @@
       schedule,
       transportSegments,
       poiKeys,
+      markerPoiKeys: poiKeys.filter((key) => state.poiRegistry.has(key)),
       routeKeys,
+      schematicKeys: transportSegments
+        .filter((segment) => ["flight", "rail"].includes(segment.mode) && segment.id)
+        .map((segment) => schematicUsageKey(day.dayNumber, branch?.id || null, segment.id)),
     };
   }
 
   function getDisplayedPoiKeysForDay(day) {
-    return getDayDisplayContext(day).poiKeys;
+    return getDayDisplayContext(day).markerPoiKeys;
   }
 
   function getDisplayedRouteKeysForDay(day) {
     return getDayDisplayContext(day).routeKeys;
   }
 
+  function getDisplayedSchematicKeysForDay(day) {
+    return getDayDisplayContext(day).schematicKeys;
+  }
+
   function getRouteVisualCertainty(route, dayNumber = state.selectedDay) {
     const usages = state.routeUsageRegistry.get(route.key) || [];
     if (dayNumber === null) {
-      return usages.length && usages.every((usage) => usage.executionConditional)
+      return usages.length && usages.every((usage) => (
+        usage.segmentExecutionConditional
+        || usage.branchActivationConditional
+        || ["fallback", "alternative"].includes(usage.displayRole)
+        || ["fallback", "alternative"].includes(usage.branchDisplayRole)
+        || usage.isDefaultBranch === false
+      ))
         ? "conditional"
         : "normal";
     }
@@ -2481,15 +2534,13 @@
         && usage.branchId === (context.branch?.id || null),
     );
     if (!contextualUsages.length) return route.conditional ? "conditional" : "normal";
-    return contextualUsages.every((usage) => usage.executionConditional)
+    return contextualUsages.every((usage) => usage.segmentExecutionConditional)
       ? "conditional"
       : "normal";
   }
 
-  function getAllDaySegments(day) {
-    const segments = [...(day?.transportSegments || [])];
-    for (const branch of day?.branches || []) segments.push(...(branch.transportSegments || []));
-    return segments;
+  function schematicUsageKey(dayNumber, branchId, segmentId) {
+    return `${dayNumber}|${branchId || "day"}|${segmentId}`;
   }
 
   function findDay(dayNumber) {
@@ -2498,10 +2549,13 @@
 
   function poiName(key) {
     if (!key) return "未固定地点";
-    return state.poiRegistry.get(key)?.displayName || state.poiCache?.items?.[key]?.originalName || key;
+    return state.coordinateRegistry.get(key)?.displayName
+      || state.poiCache?.items?.[key]?.originalName
+      || key;
   }
 
   function inferPoiCategory(poi) {
+    if (Object.hasOwn(MARKER_META, poi.displayCategory)) return poi.displayCategory;
     const usages = new Set(
       (poi.usages || []).map((usage) => String(usage || "").trim().toLowerCase()),
     );
@@ -2558,6 +2612,14 @@
     }
     if (/风景名胜|旅游景点|观景点|博物馆/.test(selectedType)) return "sight";
     return "stop";
+  }
+
+  function isActiveWarning(warning) {
+    return typeof warning === "string" || warning?.status !== "resolved";
+  }
+
+  function activeWarnings(warnings) {
+    return (Array.isArray(warnings) ? warnings : []).filter(isActiveWarning);
   }
 
   function markerMeta(category) {
@@ -2810,7 +2872,7 @@
       ? [...displayContext.routeKeys]
       : routes.map((route) => route.key);
     const displayedPoiKeys = displayContext
-      ? [...displayContext.poiKeys]
+      ? [...displayContext.markerPoiKeys]
       : [...state.poiRegistry.keys()];
     const poiCountsByCategory = Object.fromEntries(
       Object.keys(MARKER_META).map((category) => [
@@ -2852,6 +2914,7 @@
       poiCountsByCategory,
       poiCategories,
       routeUsageRouteCount: state.routeUsageRegistry.size,
+      coordinatePoiCount: state.coordinateRegistry.size,
       routeGeometryItemCount: Object.keys(state.routeGeometryCache?.items || {}).length,
       markerCount: state.markerRegistry.size,
       visibleMarkerCount: markers.filter((entry) => entry.visible).length,
@@ -2873,6 +2936,12 @@
       visibleSchematicOverlayCount: [...state.schematicRegistry.values()].filter(
         (schematic) => schematic.visualVisible,
       ).length,
+      visibleSchematicSegmentIds: [...state.schematicRegistry.values()]
+        .filter((schematic) => schematic.visualVisible)
+        .map((schematic) => schematic.segmentId),
+      visibleSchematicModes: [...state.schematicRegistry.values()]
+        .filter((schematic) => schematic.visualVisible)
+        .map((schematic) => schematic.mode),
       routeStates: countRouteStates(routes),
       geometrySources: countGeometrySources(routes),
       activeRequests: state.activeRequests,

@@ -4,7 +4,7 @@ Use only the connected official AMap MCP capabilities. Tool names may change; ca
 
 ## Build a resolution inventory first
 
-From the fully parsed Markdown, enumerate every location that must become a Marker or a Driving endpoint. Assign a stable key derived from role, original name, day/context, and—when needed—facility type. Do not use an array index as identity.
+From the fully parsed Markdown, enumerate every location that must become a Marker, a Driving endpoint/waypoint, or a Flight/Rail schematic endpoint. Assign a stable key derived from role, original name, day/context, and—when needed—facility type. Do not use an array index as identity.
 
 Keep narrative-only phrases out of the resolution queue, for example:
 
@@ -15,7 +15,20 @@ stop at a legal roadside area
 rest at a service area if needed
 ```
 
-Unless the source identifies a concrete facility, preserve the prose and set `mapDisplay: false` rather than inventing a Marker.
+Unless the source identifies a concrete facility, preserve the prose and set `markerDisplay: false` and `schematicEndpoint: false` rather than inventing a Marker. `mapDisplay` remains only a backward-compatible fallback for old projects.
+
+Flight/Rail endpoints are not narrative-only when the map must draw a schematic. Resolve their real AMap terminal/station coordinates even when the design hides their Marker:
+
+```json
+{
+  "displayCategory": "airport",
+  "markerDisplay": false,
+  "schematicEndpoint": true,
+  "selected": { "poiId": "...", "location": "longitude,latitude" }
+}
+```
+
+These coordinates anchor a geodesic/dashed schematic; they are not evidence of a real flight or rail geometry and must never trigger Driving.
 
 ## Query sequence
 
@@ -68,6 +81,8 @@ Until the user replies:
 - do not create a dependent Driving route;
 - do not call a candidate `selected`/`confirmed`.
 
+After the user confirms a candidate, proxy, Branch default, or road corridor, mark the matching `*_REQUIRES_APPROVAL` / `*_CONFIRMATION_REQUIRED` warning as `resolved` with resolution metadata, or remove it from the active warning collection. Old warnings without `status` are treated as active. Do not leave a confirmed object with a stale active approval warning.
+
 ## Routing proxy
 
 Use a proxy only when the exact itinerary place has no reliable AMap POI and the user explicitly approves a nearby candidate for routing.
@@ -101,11 +116,13 @@ Store both identities:
 
 The Roadbook title and accommodation name remain the source-plan name. A visible `≈` badge or proxy note is opt-in through `showProxyNotice: true`, not the default.
 
-## Classification
+## Display versus routing classification
 
 Choose Marker category in this order:
 
 ```text
+explicit displayCategory
+↓
 explicit itinerary usage
 ↓
 AMap POI type
@@ -122,6 +139,19 @@ conservative fallback
 - `stop`: entrance, rental return, road node, ordinary route point, or other precise stop.
 
 Do not classify only because a broad keyword occurs in the name.
+
+`displayCategory` answers what the place means in the user's itinerary and is authoritative for the single visible Marker. `routingFacilityCategory` answers what facility AMap actually routes the vehicle to, including `parking`, `service`, `entrance`, `road_anchor`, `airport`, or `station`.
+
+A sight that uses a visitor-center parking POI remains:
+
+```json
+{
+  "displayCategory": "sight",
+  "routingFacilityCategory": "parking"
+}
+```
+
+Do not create overlapping sight + parking Markers. A place that is itself a parking facility uses `parking` for both fields. A routing anchor normally uses `markerDisplay: false`, `routingAnchor: true`, and verified AMap coordinates.
 
 ## Cache reuse
 

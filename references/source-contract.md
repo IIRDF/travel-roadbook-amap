@@ -114,6 +114,25 @@ Drive only if reservation succeeds and the road is open
 → driving executionConditional = true
 ```
 
+## Derive a Branch from Driving connectivity
+
+Do not model mutually exclusive roads as sibling segments on an ordinary Day. An optional, fallback, or alternative becomes a Branch whenever selecting it changes that Day's Driving route-key set or connectivity.
+
+```text
+Via A → B → C
+versus skip B → A → C
+→ Branch
+
+Clear weather uses road X
+versus rain uses road Y
+→ Branch
+
+Attraction A / attraction B / cancel both
+→ Branch when the choice changes Driving segments
+```
+
+An optional nearby walk or adaptive stop remains an ordinary schedule item when it creates no Driving route and leaves the route-key set unchanged. The decision test is the road graph, not the presence of words such as “optional.” Preserve the source condition and do not invent a default Branch; resolve an unspecified default at the single user-resolution gate.
+
 ## Cache invalidation
 
 On a rerun, compare the current SHA-256 and each entry's `sourceRefs`:

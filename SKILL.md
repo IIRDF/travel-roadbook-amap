@@ -46,15 +46,15 @@ PRECHECK_FAILED
 按顺序执行，不跳过人工确认门槛：
 
 1. **Source audit**：完整读完 Markdown 后再总结 dayCount、日期、住宿、Driving days、branches、conditional/adaptive/optional 项与未解析地点。读取 [references/source-contract.md](references/source-contract.md)。草稿不是成熟计划时报告 `SOURCE_NOT_FINAL` 并停止，不补写旅行内容。
-2. **Parse itinerary**：生成 `data/itinerary.json`；这是原文的结构化表达，不是重规划。使用 [references/data-model.md](references/data-model.md)。
-3. **Resolve POIs**：先查可复用缓存，再按 text search → detail → 必要时 around search 消歧。读取 [references/amap-poi-workflow.md](references/amap-poi-workflow.md)。禁止猜坐标。
-4. **User resolution gate**：先收集所有同名、入口、停车、proxy 与 branch 默认值问题，再一次性请用户确认。未确认项不能标记为 confirmed。
-5. **Build routes**：按真实交通方式生成 segments；只有 `driving` 有 route key。读取 [references/route-semantics.md](references/route-semantics.md)。
+2. **Parse itinerary**：生成 `data/itinerary.json`；这是原文的结构化表达，不是重规划。只要 optional、fallback 或 alternative 改变某 Day 的 Driving connectivity／route-key 集合，就必须建模为可选择的 Branch；不改变道路集合的散步、适应性停留等仍可保留为普通条件项。使用 [references/data-model.md](references/data-model.md)。
+3. **Resolve POIs**：先查可复用缓存，再按 text search → detail → 必要时 around search 消歧。读取 [references/amap-poi-workflow.md](references/amap-poi-workflow.md)。禁止猜坐标。分别记录用户行程语义 `displayCategory` 与车辆实际导航设施 `routingFacilityCategory`；需要 Flight/Rail 示意线的端点即使不显示 Marker，也必须有真实高德坐标。
+4. **User resolution gate**：先收集所有同名、入口、停车、proxy、命名道路与 branch 默认值问题，再一次性请用户确认。未确认项不能标记为 confirmed；确认完成后，相应 approval/confirmation warning 必须改为 `resolved`，不能继续作为 active warning。
+5. **Build routes**：按真实交通方式生成 segments；只有 `driving` 有 route key。Markdown 明确要求“经／走／沿／穿越／必须走”某条命名道路时，必须用 Driving steps、已确认高德 routing anchor 或用户确认形成验证证据；无法验证时 fail closed。读取 [references/route-semantics.md](references/route-semantics.md)。
 6. **AMap Driving**：为所有已确认 driving 端点调用 MCP，记录 `LEAST_TIME`、距离、纯驾驶时间、steps 与来源。外部结果不得重排原日程。
 7. **Capture geometry**：运行 `scripts/capture-geometry.ps1`，由 PowerShell/.NET + Edge/Chrome 自动提取 `AMap.Driving routes[0].steps[].path`。读取 [references/geometry-workflow.md](references/geometry-workflow.md)。不允许直线或估算 geometry。
 8. **Generate Roadbook**：复用 `assets/template/`；不要从零重写 UI。旅行标题、日期、天数、统计、branch、地图上下文和输出文件名全部来自 itinerary 数据。
 9. **Validate**：先运行 `scripts/validate-data.ps1 -Stage Release`，再按 [references/validation.md](references/validation.md) 做交互与响应式 QA。存在 branch 时必须逐个切换验证。
-10. **Build single HTML**：运行目标项目的 `build-single.ps1`，再运行 `scripts/validate-build.ps1`。最终文件位于 `dist/<动态旅行名> Roadbook.html`。
+10. **Build single HTML**：默认运行 `build-single.ps1 -Profile Share`，只内嵌运行时数据；开发审计时显式使用 `-Profile Audit`。两种 Profile 共用同一 `app.js`，并分别用 `scripts/validate-build.ps1 -Profile Share|Audit` 验证。普通输出位于 `dist/<动态旅行名> Roadbook.html`，Audit 输出使用清晰的 `-Audit` 后缀。
 11. **Browser QA**：实际检查 320、360、390、430、768、1024、1440、1920 宽度的核心断点；使用页面的 `window.__ROADBOOK_TEST__.getSnapshot()` 和 `window.RoadbookDev.getGeometryStatus()` 验证可观察状态。
 12. **Final report**：报告输入 fingerprint、POI/route/geometry 数量、人工确认、branch 默认值、QA、单文件路径与限制。只有 geometry 完整且所有 release gate 通过时才能说“finished”。
 
@@ -62,8 +62,8 @@ PRECHECK_FAILED
 
 - 不改写、删减、增补或重排 Markdown 的旅行事实；不把高德候选当作用户决定。
 - 不用模型记忆、网页搜索、其他地图、地理中心或手工估算补坐标。
-- 不让 Walking、Flight、Rail、景区车复用 Driving。Flight/Rail 只能是明确标注的 schematic。
-- 每个 driving usage 显式保存 `executionConditional`。路线 certainty 和可见性来自当前 Day/Branch Display Context，不来自 route-cache 的粗粒度 `conditional`。
+- 不让 Walking、Flight、Rail、景区车复用 Driving。Flight/Rail 只能是明确标注的 schematic；其真实高德端点坐标不等于真实航线／轨道 geometry。
+- 每个 driving usage 显式保存 segment 的 `executionConditional`；Branch 使用独立的 `activationConditional`。Selected Branch 的路线 certainty 只看前者，Overview 才综合两者、方案角色与默认方案。旧 `branch.executionConditional` 只允许兼容读取。
 - 任意 Day 都可有任意数量 branches。没有原文默认值时先确认；不得擅自选 A。branch 切换同步 Roadbook、schedule、metrics、POI、Marker、Polyline、route status 与 fit view。
 - 静态 geometry 优先于 localStorage 和在线补齐；Release 必须 `expected == withGeometry`、`missing = 0`、`complete = true`。不完整时报告 `BUILD_BLOCKED_GEOMETRY_INCOMPLETE`。
 - 保持纯静态 HTML/CSS/JavaScript 和 PowerShell/.NET；不引入 Node、npm、Vite、React、数据库、后端框架或运行时 GitHub 依赖。

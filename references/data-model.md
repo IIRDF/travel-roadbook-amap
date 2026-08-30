@@ -78,6 +78,12 @@ Do not require `trip.map.initialCenter`; the template derives a neutral initial 
       "executionConditional": false,
       "displayRole": "primary",
       "condition": null,
+      "routeConstraints": {
+        "requiredCorridors": [],
+        "waypointPoiKeys": [],
+        "validationStatus": "not_required",
+        "validationEvidence": []
+      },
       "sourceRefs": []
     }
   ],
@@ -104,7 +110,8 @@ Any Day may have two or more branches:
       "shortLabel": "A",
       "label": "Clear-weather route",
       "condition": "...",
-      "executionConditional": false,
+      "activationConditional": false,
+      "displayRole": "primary",
       "routeSummary": "...",
       "selfDriveEstimate": {},
       "transportSegments": [],
@@ -116,7 +123,19 @@ Any Day may have two or more branches:
 }
 ```
 
-`condition` explains when the branch applies. `executionConditional` controls the visual certainty of routes inside the already selected branch and must not be inferred merely from a non-empty condition label. If the source names no default and branches are equal, stop at the user-resolution gate before setting `defaultBranchId`.
+`condition` explains when the Branch applies, and `activationConditional` states whether selecting the Branch depends on that condition. It does **not** make every segment inside the selected Branch conditional. Each segment keeps its own `executionConditional`.
+
+Existing generated projects may still contain `branch.executionConditional`. Runtime compatibility reads:
+
+```text
+branch.activationConditional
+?? branch.executionConditional
+?? false
+```
+
+New data must write `activationConditional`, not the legacy field. If the source names no default and branches are equal, stop at the user-resolution gate before setting `defaultBranchId`.
+
+Whenever an option changes the Day's Driving connectivity or route-key set, represent each mutually exclusive path as a Branch. Do not keep an `alternative`/`fallback` road beside the primary roads on an ordinary Day. A non-driving optional activity that leaves connectivity unchanged does not require a Branch.
 
 Branch localStorage is a fingerprint-namespaced object mapping day numbers to branch IDs. The template never stores a key tied to one fixed day number.
 
@@ -152,13 +171,19 @@ Branch localStorage is a fingerprint-namespaced object mapping day numbers to br
       "warnings": [],
       "confirmation": null,
       "resolution": null,
+      "displayCategory": "sight",
+      "routingFacilityCategory": "parking",
+      "markerDisplay": true,
+      "schematicEndpoint": false,
       "mapDisplay": true
     }
   }
 }
 ```
 
-`mapDisplay: false` is correct for narrative-only directions. A user-approved proxy keeps `originalName`/`displayName`, records proxy ID/name/method/confirmation internally, and defaults `resolution.showProxyNotice` to false.
+`displayCategory` is the user's itinerary meaning and drives Marker style. `routingFacilityCategory` describes the actual vehicle endpoint and never overrides the Marker. A single sight routed to a parking facility therefore remains one `sight` Marker, not two overlapping Markers.
+
+`markerDisplay` controls Marker creation. `schematicEndpoint` says the confirmed coordinate may anchor a Flight/Rail schematic even when `markerDisplay` is false. `mapDisplay` remains a backward-compatible fallback for old data; new data should prefer the two explicit fields. Narrative-only directions may set both to false. A user-approved proxy keeps `originalName`/`displayName`, records proxy ID/name/method/confirmation internally, and defaults `resolution.showProxyNotice` to false.
 
 ## Route cache
 
@@ -197,6 +222,20 @@ Branch localStorage is a fingerprint-namespaced object mapping day numbers to br
         "durationSeconds": 1,
         "steps": []
       },
+      "routeConstraints": {
+        "requiredCorridors": [
+          { "name": "Named scenic road", "aliases": [] }
+        ],
+        "waypointPoiKeys": [],
+        "validationStatus": "confirmed",
+        "validationEvidence": [
+          {
+            "type": "road_name_match",
+            "value": "Named scenic road",
+            "source": "AMap Driving steps"
+          }
+        ]
+      },
       "warnings": []
     }
   }
@@ -204,6 +243,24 @@ Branch localStorage is a fingerprint-namespaced object mapping day numbers to br
 ```
 
 Route-cache `conditional` is auditable cache metadata, not the front-end certainty source. The UI builds certainty from itinerary route usages in the current Display Context.
+
+Use `routeConstraints` only when the Markdown explicitly requires a named road/corridor. Evidence types are `road_name_match`, `confirmed_waypoint`, or `user_confirmation`, each with a source. A routing anchor is an official AMap POI with real coordinates, `routingAnchor: true`, and normally `markerDisplay: false`; adding it to `waypoints` changes both the route key and geometry identity.
+
+## Warning lifecycle
+
+Warnings default to active when old data has no `status`. Once the matching user resolution is recorded, keep audit history but mark the warning resolved:
+
+```json
+{
+  "code": "ROUTING_PROXY_REQUIRES_APPROVAL",
+  "status": "resolved",
+  "message": "...",
+  "resolvedAt": "ISO-8601",
+  "resolution": "User confirmed the routing proxy"
+}
+```
+
+Share projection and UI retain only active, user-visible warnings. Audit data may retain both active and resolved warnings.
 
 ## Route geometry
 

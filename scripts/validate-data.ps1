@@ -107,6 +107,83 @@ function Test-SourceRefs {
   return $true
 }
 
+function Test-WarningActive {
+  param($Warning)
+  if ($Warning -is [string]) { return $true }
+  return [string](Get-Value $Warning "status") -ne "resolved"
+}
+
+function Test-UserConfirmedWithActiveApprovalWarning {
+  param($Value)
+  $confirmation = Get-Value $Value "confirmation"
+  if ([string](Get-Value $confirmation "confirmedBy") -ne "user") { return $false }
+  foreach ($warning in @(Get-Value $Value "warnings")) {
+    $code = [string](Get-Value $warning "code")
+    if ((Test-WarningActive $warning) -and $code -match '(?i)(?:REQUIRES_APPROVAL|CONFIRMATION_REQUIRED)$') {
+      return $true
+    }
+  }
+  return $false
+}
+
+function Test-RouteConstraintEvidence {
+  param($Evidence)
+  if ([string]::IsNullOrWhiteSpace([string](Get-Value $Evidence "source"))) { return $false }
+  $evidenceType = [string](Get-Value $Evidence "type")
+  if ($evidenceType -eq "road_name_match") {
+    return -not [string]::IsNullOrWhiteSpace([string](Get-Value $Evidence "value"))
+  }
+  if ($evidenceType -eq "confirmed_waypoint") {
+    return -not [string]::IsNullOrWhiteSpace([string](Get-Value $Evidence "poiKey"))
+  }
+  if ($evidenceType -eq "user_confirmation") {
+    return -not [string]::IsNullOrWhiteSpace([string](Get-Value $Evidence "value")) -or
+      -not [string]::IsNullOrWhiteSpace([string](Get-Value $Evidence "resolution"))
+  }
+  return $false
+}
+
+function Test-CorridorEvidenceValue {
+  param([string]$Value, $Terms)
+  if ([string]::IsNullOrWhiteSpace($Value)) { return $false }
+  foreach ($term in @($Terms)) {
+    $candidate = [string]$term
+    if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
+    if (
+      $Value.IndexOf($candidate, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+      $candidate.IndexOf($Value, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+    ) {
+      return $true
+    }
+  }
+  return $false
+}
+
+function Get-ExplicitCorridorMentions {
+  param($Segment)
+  $texts = [System.Collections.Generic.List[string]]::new()
+  $sourceText = [string](Get-Value $Segment "sourceText")
+  if (-not [string]::IsNullOrWhiteSpace($sourceText)) { $texts.Add($sourceText) }
+  foreach ($sourceRef in @(Get-Value $Segment "sourceRefs")) {
+    $text = [string](Get-Value $sourceRef "text")
+    if (-not [string]::IsNullOrWhiteSpace($text)) { $texts.Add($text) }
+  }
+  $combined = $texts -join "`n"
+  if ([string]::IsNullOrWhiteSpace($combined)) { return @() }
+  $mentions = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+  $patterns = @(
+    '(?i)(?:经|走|沿|穿越|必须走|途经|via|take|along|through|must\s+use)\s*[:：]?\s*(?<name>[^\r\n，。；;→]{2,80}?(?:公路|道路|景观大道|大道|之路|国道|省道|县道|Road|Highway|Route))',
+    '(?i)(?:→|->)\s*(?<name>[^→\r\n]{2,80}?(?:公路|道路|景观大道|大道|之路|国道|省道|县道|Road|Highway|Route)[^→\r\n]{0,30}?)(?=\s*(?:→|->))'
+  )
+  foreach ($pattern in $patterns) {
+    foreach ($match in [regex]::Matches($combined, $pattern)) {
+      $name = $match.Groups["name"].Value.Trim()
+      if (-not [string]::IsNullOrWhiteSpace($name)) { $null = $mentions.Add($name) }
+    }
+  }
+  return @($mentions)
+}
+
 if (-not [System.IO.Directory]::Exists($root)) {
   Write-Output "DATA_VALIDATION_FAILED"
   Write-Output "- PROJECT_MISSING：项目目录不存在。"
@@ -147,7 +224,9 @@ $days = if ($itinerary) { @(Get-Value $itinerary "days") } else { @() }
 if ($days.Count -eq 0 -or $null -eq $days[0]) { Add-Error "NO_PARSED_DAYS：itinerary.days 为空。" }
 $dayNumbers = [System.Collections.Generic.HashSet[int]]::new()
 $referencedPoiKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+$schematicEndpointPoiKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 $drivingRouteKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+$routeConstraintsByKey = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::Ordinal)
 $supportedModes = [System.Collections.Generic.HashSet[string]]::new([string[]]@("driving", "walking", "flight", "rail", "scenic"), [System.StringComparer]::Ordinal)
 $allowedCertainties = [System.Collections.Generic.HashSet[string]]::new([string[]]@("confirmed", "planned", "conditional", "adaptive", "optional", "fallback", "cancelled", "not_planned", "unresolved"), [System.StringComparer]::Ordinal)
 
@@ -164,12 +243,33 @@ function Test-SegmentCollection {
     }
     foreach ($poiField in @("fromPoiKey", "toPoiKey")) {
       $poiKey = [string](Get-Value $segment $poiField)
-      if (-not [string]::IsNullOrWhiteSpace($poiKey)) { $null = $referencedPoiKeys.Add($poiKey) }
+      if (-not [string]::IsNullOrWhiteSpace($poiKey)) {
+        $null = $referencedPoiKeys.Add($poiKey)
+        if ($mode -in @("flight", "rail")) { $null = $schematicEndpointPoiKeys.Add($poiKey) }
+      }
     }
     $routeKey = [string](Get-Value $segment "routeCacheKey")
     if ($mode -eq "driving") {
       if ([string]::IsNullOrWhiteSpace($routeKey)) { Add-Error "DRIVING_ROUTE_KEY_MISSING：$Context/$segmentId。" }
-      else { $null = $drivingRouteKeys.Add($routeKey) }
+      else {
+        $null = $drivingRouteKeys.Add($routeKey)
+        $constraints = Get-Value $segment "routeConstraints"
+        $requiredCorridors = @(Get-Value $constraints "requiredCorridors")
+        $hasRequiredCorridors = $requiredCorridors.Count -gt 0 -and $null -ne $requiredCorridors[0]
+        $explicitCorridorMentions = @(Get-ExplicitCorridorMentions $segment)
+        if ($Stage -eq "Release" -and $explicitCorridorMentions.Count -gt 0 -and -not $hasRequiredCorridors) {
+          Add-Error "ROUTE_CORRIDOR_UNVERIFIED：$Context/$segmentId 的来源明确指定命名道路，但 routeConstraints.requiredCorridors 缺失。"
+        }
+        if ($hasRequiredCorridors) {
+          foreach ($corridor in $requiredCorridors) {
+            $corridorName = if ($corridor -is [string]) { [string]$corridor } else { [string](Get-Value $corridor "name") }
+            if ([string]::IsNullOrWhiteSpace($corridorName)) {
+              Add-Error "ROUTE_CONSTRAINT_INVALID：$Context/$segmentId 的 requiredCorridors 存在空名称。"
+            }
+          }
+          $routeConstraintsByKey[$routeKey] = $constraints
+        }
+      }
       if (-not (Test-SourceRefs $segment)) { Add-Error "SOURCE_REFS_MISSING：Driving $Context/$segmentId 缺少可审计 sourceRefs。" }
     }
     elseif (-not [string]::IsNullOrWhiteSpace($routeKey)) {
@@ -208,11 +308,31 @@ foreach ($day in $days) {
     foreach ($branch in $branches) {
       $branchId = [string](Get-Value $branch "id")
       if ([string]::IsNullOrWhiteSpace($branchId)) { Add-Error "BRANCH_ID_MISSING：D$dayNumber 存在无 id 分支。" }
+      if ((Has-Property $branch "activationConditional") -and (Get-Value $branch "activationConditional") -isnot [bool]) {
+        Add-Error "BRANCH_ACTIVATION_SEMANTICS_INVALID：$branchId 的 activationConditional 必须为布尔值。"
+      }
       if (-not (Test-SourceRefs $branch)) { Add-Error "SOURCE_REFS_MISSING：$branchId 缺少 sourceRefs。" }
       Test-SegmentCollection (Get-Value $branch "transportSegments") $branchId
       foreach ($poiKey in @(Get-Value $branch "poiKeys")) {
         if (-not [string]::IsNullOrWhiteSpace([string]$poiKey)) { $null = $referencedPoiKeys.Add([string]$poiKey) }
       }
+    }
+  }
+  elseif ($Stage -eq "Release") {
+    $alternativeAggregates = @(Get-Value $day "selfDriveAlternatives")
+    if ($alternativeAggregates.Count -gt 0 -and $null -ne $alternativeAggregates[0]) {
+      Add-Error "MUTUALLY_EXCLUSIVE_ROUTES_REQUIRE_BRANCH：D$dayNumber 存在 selfDriveAlternatives，但没有可选择的 branches。"
+    }
+    $alternativeDrivingSegments = @(
+      @(Get-Value $day "transportSegments") | Where-Object {
+        [string](Get-Value $_ "mode") -eq "driving" -and (
+          [string](Get-Value $_ "displayRole") -in @("fallback", "alternative") -or
+          [string](Get-Value $_ "certainty") -eq "fallback"
+        )
+      }
+    )
+    if ($alternativeDrivingSegments.Count -gt 0) {
+      Add-Error "MUTUALLY_EXCLUSIVE_ROUTES_REQUIRE_BRANCH：D$dayNumber 把 fallback/alternative Driving 放在普通 Day；改变 Driving connectivity 的方案必须建模为 branches。"
     }
   }
 }
@@ -227,12 +347,31 @@ foreach ($poiKey in $referencedPoiKeys) {
   }
   if ([string](Get-Value $poi "stableKey") -ne $poiKey) { Add-Error "POI_STABLE_KEY_MISMATCH：$poiKey。" }
   if (-not (Test-SourceRefs $poi)) { Add-Error "SOURCE_REFS_MISSING：POI $poiKey 缺少 sourceRefs。" }
-  if ((Get-Value $poi "mapDisplay") -ne $false) {
+  $markerDisplay = if (Has-Property $poi "markerDisplay") {
+    (Get-Value $poi "markerDisplay") -ne $false
+  } elseif (Has-Property $poi "mapDisplay") {
+    (Get-Value $poi "mapDisplay") -ne $false
+  } else {
+    $true
+  }
+  $requiresCoordinate = $markerDisplay -or (Get-Value $poi "schematicEndpoint") -eq $true -or $schematicEndpointPoiKeys.Contains($poiKey)
+  if ($requiresCoordinate) {
     if ([string](Get-Value $poi "status") -ne "confirmed") { Add-Error "POI_UNRESOLVED：$poiKey 未 confirmed。" }
     $selected = Get-Value $poi "selected"
     if ($null -eq $selected -or [string]::IsNullOrWhiteSpace([string](Get-Value $selected "poiId")) -or -not (Test-Location ([string](Get-Value $selected "location")))) {
       Add-Error "POI_LOCATION_INVALID：$poiKey 缺少高德 POI ID 或合法坐标。"
     }
+  }
+  $displayCategory = [string](Get-Value $poi "displayCategory")
+  if (-not [string]::IsNullOrWhiteSpace($displayCategory) -and $displayCategory -notin @("hotel", "airport", "station", "sight", "service", "parking", "stop")) {
+    Add-Error "POI_DISPLAY_CATEGORY_INVALID：$poiKey 的 displayCategory=$displayCategory。"
+  }
+  $routingFacilityCategory = [string](Get-Value $poi "routingFacilityCategory")
+  if (-not [string]::IsNullOrWhiteSpace($routingFacilityCategory) -and $routingFacilityCategory -notin @("hotel", "airport", "station", "sight", "service", "parking", "stop", "entrance", "road_anchor")) {
+    Add-Error "POI_ROUTING_FACILITY_CATEGORY_INVALID：$poiKey 的 routingFacilityCategory=$routingFacilityCategory。"
+  }
+  if (Test-UserConfirmedWithActiveApprovalWarning $poi) {
+    Add-Error "RESOLVED_CONFIRMATION_WARNING_ACTIVE：POI $poiKey 已由用户确认，但仍有 active approval/confirmation warning。"
   }
 }
 
@@ -248,6 +387,9 @@ foreach ($routeKey in $drivingRouteKeys) {
   if ([string](Get-Value $route "mode") -ne "driving") { Add-Error "ROUTE_MODE_INVALID：$routeKey 不是 driving。" }
   if ([string](Get-Value $route "status") -notin @("route_found", "confirmed")) { Add-Error "AMAP_DRIVING_FAILED：$routeKey 状态未成功。" }
   if (-not (Test-SourceRefs $route)) { Add-Error "SOURCE_REFS_MISSING：Route $routeKey 缺少 sourceRefs。" }
+  if (Test-UserConfirmedWithActiveApprovalWarning $route) {
+    Add-Error "RESOLVED_CONFIRMATION_WARNING_ACTIVE：Route $routeKey 已由用户确认，但仍有 active approval/confirmation warning。"
+  }
   $query = Get-Value $route "query"
   if ([string](Get-Value $query "policy") -ne "LEAST_TIME") { Add-Error "DRIVING_POLICY_INVALID：$routeKey 必须记录 LEAST_TIME。" }
   $result = Get-Value $route "result"
@@ -261,10 +403,83 @@ foreach ($routeKey in $drivingRouteKeys) {
     if ($null -eq $endpointPoi -or [string](Get-Value $endpointPoi "status") -ne "confirmed") {
       Add-Error "DRIVING_ENDPOINT_UNRESOLVED：$routeKey/$endpointName。"
     }
-    elseif ((Get-Value $endpointPoi "mapDisplay") -ne $false) {
+    else {
       $poiLocation = [string](Get-Value (Get-Value $endpointPoi "selected") "location")
       if ((Get-CanonicalLocation $poiLocation) -ne (Get-CanonicalLocation ([string](Get-Value $endpoint "location")))) {
         Add-Error "DRIVING_ENDPOINT_MISMATCH：$routeKey/$endpointName 与 POI cache 不一致。"
+      }
+    }
+  }
+  foreach ($waypoint in @(Get-Value $route "waypoints")) {
+    $waypointPoiKey = [string](Get-Value $waypoint "poiKey")
+    $waypointPoi = Get-MapEntry $poiItems $waypointPoiKey
+    if ($null -eq $waypointPoi -or [string](Get-Value $waypointPoi "status") -ne "confirmed") {
+      Add-Error "DRIVING_ENDPOINT_UNRESOLVED：$routeKey/waypoint $waypointPoiKey。"
+      continue
+    }
+    $poiLocation = [string](Get-Value (Get-Value $waypointPoi "selected") "location")
+    if ((Get-CanonicalLocation $poiLocation) -ne (Get-CanonicalLocation ([string](Get-Value $waypoint "location")))) {
+      Add-Error "DRIVING_ENDPOINT_MISMATCH：$routeKey/waypoint $waypointPoiKey 与 POI cache 不一致。"
+    }
+  }
+
+  if ($routeConstraintsByKey.ContainsKey($routeKey)) {
+    $segmentConstraints = $routeConstraintsByKey[$routeKey]
+    $cachedConstraints = Get-Value $route "routeConstraints"
+    $validationStatus = [string](Get-Value $cachedConstraints "validationStatus")
+    $validationEvidence = @(Get-Value $cachedConstraints "validationEvidence")
+    $requiredCorridors = @(Get-Value $segmentConstraints "requiredCorridors")
+    $cachedCorridors = @(Get-Value $cachedConstraints "requiredCorridors")
+    $cachedCorridorNames = @(
+      $cachedCorridors | ForEach-Object {
+        if ($_ -is [string]) { [string]$_ } else { [string](Get-Value $_ "name") }
+      }
+    )
+    $cachedCorridorTerms = @(
+      $cachedCorridors | ForEach-Object {
+        if ($_ -is [string]) {
+          [string]$_
+        }
+        else {
+          [string](Get-Value $_ "name")
+          @(Get-Value $_ "aliases") | ForEach-Object { [string]$_ }
+        }
+      } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    )
+    foreach ($requiredCorridor in $requiredCorridors) {
+      $requiredName = if ($requiredCorridor -is [string]) { [string]$requiredCorridor } else { [string](Get-Value $requiredCorridor "name") }
+      if (-not ($cachedCorridorNames | Where-Object { $_ -ieq $requiredName })) {
+        Add-Error "ROUTE_CORRIDOR_UNVERIFIED：$routeKey 未保存 required corridor '$requiredName'。"
+      }
+    }
+    $waypointPoiKeys = @(
+      @(Get-Value $cachedConstraints "waypointPoiKeys") | ForEach-Object { [string]$_ }
+    )
+    $validEvidence = @($validationEvidence | Where-Object {
+      if (-not (Test-RouteConstraintEvidence $_)) { return $false }
+      $evidenceType = [string](Get-Value $_ "type")
+      if ($evidenceType -eq "road_name_match") {
+        return Test-CorridorEvidenceValue ([string](Get-Value $_ "value")) $cachedCorridorTerms
+      }
+      if ($evidenceType -eq "confirmed_waypoint") {
+        return $waypointPoiKeys -contains [string](Get-Value $_ "poiKey")
+      }
+      return $true
+    })
+    if ($Stage -eq "Release" -and ($validationStatus -ne "confirmed" -or $validEvidence.Count -eq 0)) {
+      Add-Error "ROUTE_CORRIDOR_UNVERIFIED：$routeKey 的命名道路约束没有 confirmed evidence。"
+    }
+    if ($waypointPoiKeys.Count -gt 0) {
+      $routeWaypointPoiKeys = @(
+        @(Get-Value $route "waypoints") | ForEach-Object { [string](Get-Value $_ "poiKey") }
+      )
+      foreach ($waypointPoiKey in $waypointPoiKeys) {
+        if ($routeWaypointPoiKeys -notcontains $waypointPoiKey) {
+          Add-Error "ROUTE_CORRIDOR_UNVERIFIED：$routeKey 缺少约束声明的 routing anchor $waypointPoiKey。"
+        }
+      }
+      if ($routeKey -match '\|via:none$') {
+        Add-Error "ROUTE_STABLE_KEY_MISMATCH：$routeKey 有 routing anchor，但 route key 仍是 via:none。"
       }
     }
   }
